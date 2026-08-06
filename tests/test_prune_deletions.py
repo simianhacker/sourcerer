@@ -4,14 +4,19 @@ delete_index and execute_orphan_deletions (the orphan sweep), and execute_deleti
 deletes, query filters, single combined refs query), not against a real cluster."""
 
 # Standard packages
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 # Third-party packages
 from elastic_transport import ApiResponseMeta, HttpHeaders
 from elasticsearch import NotFoundError
 
 # App packages
-from sourcerer.commands.prune.execute import delete_index, execute_deletions, execute_orphan_deletions
+from sourcerer.commands.prune.execute import (
+    delete_index,
+    execute_deletions,
+    execute_orphan_deletions,
+    plan_orphans_now,
+)
 from sourcerer.indices import REFS_INDEX, files_index, lines_index
 from sourcerer.planner import Decision, Marker, OrphanPlan
 
@@ -19,6 +24,22 @@ from sourcerer.planner import Decision, Marker, OrphanPlan
 def _not_found() -> NotFoundError:
     meta = ApiResponseMeta(status=404, http_version="1.1", headers=HttpHeaders({}), duration=0.0, node=None)
     return NotFoundError("index_not_found_exception", meta, None)
+
+
+class TestPlanOrphansNow:
+    def test_passes_all_mode_repositories_to_planner(self):
+        es = MagicMock()
+        names = ["sourcerer-v1-files~acme~iac"]
+        repos = {("acme", "iac")}
+        with (
+            patch("sourcerer.commands.prune.execute.list_sourcerer_indices", return_value=names),
+            patch("sourcerer.commands.prune.execute.enumerate_ref_tuples", return_value=set()),
+            patch("sourcerer.commands.prune.execute.enumerate_ref_repositories", return_value=repos),
+            patch("sourcerer.commands.prune.execute.gather_content_commit_tuples", return_value=set()),
+            patch("sourcerer.commands.prune.execute.plan_orphans") as planner,
+        ):
+            plan_orphans_now(es)
+        planner.assert_called_once_with(names, set(), set(), repos)
 
 
 class TestDeleteIndex:
@@ -81,6 +102,21 @@ class TestExecuteOrphanDeletions:
         shoulds = kwargs["query"]["bool"]["should"]
         assert len(shoulds) == 2
         assert kwargs["query"]["bool"]["minimum_should_match"] == 1
+        for clause in shoulds:
+            filters = clause["bool"]["filter"]
+            assert {"term": {"update_mode": "snapshot"}} in filters
+
+    def test_snapshot_orphan_at_incremental_commit_cannot_delete_incremental_marker(self):
+        es = MagicMock()
+        plan = OrphanPlan(
+            orphan_index_names=[],
+            orphan_content={},
+            orphan_marker_commits={("acme", "widgets"): {"shared-sha"}},
+        )
+        execute_orphan_deletions(es, plan)
+        filters = es.delete_by_query.call_args.kwargs["query"]["bool"]["should"][0]["bool"]["filter"]
+        assert {"term": {"update_mode": "snapshot"}} in filters
+        assert {"terms": {"git.commit": ["shared-sha"]}} in filters
 
     def test_missing_content_index_is_swallowed(self):
         es = MagicMock()

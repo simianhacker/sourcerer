@@ -311,13 +311,15 @@ def plan_orphans(
     index_names: list[str],
     ref_commit_tuples: set[tuple[str, str, str]],
     content_commit_tuples: set[tuple[str, str, str]],
+    ref_repositories: set[tuple[str, str]] | None = None,
 ) -> OrphanPlan:
     """Combine the three orphan classes into one plan from three cheap snapshots: the physical
     index names, the distinct (org, repo, commit) tuples in refs, and the distinct (org, repo,
     commit) tuples with content docs (already unioned across the files and lines indices
     present). Pure -- no ES calls -- so this is the one seam orphan-sweep tests need to hit."""
-    ref_orgs = {org for org, _, _ in ref_commit_tuples}
-    ref_repos = {(org, repo) for org, repo, _ in ref_commit_tuples}
+    snapshot_ref_repos = {(org, repo) for org, repo, _ in ref_commit_tuples}
+    ref_repos = snapshot_ref_repos if ref_repositories is None else ref_repositories
+    ref_orgs = {org for org, _ in ref_repos}
 
     orphan_index_names = orphan_indices(index_names, ref_orgs, ref_repos, ref_commit_tuples)
 

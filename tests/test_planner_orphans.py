@@ -180,6 +180,30 @@ class TestOrphanMarkers:
 
 
 class TestPlanOrphans:
+    def test_incremental_only_repository_keeps_shared_v1_indices(self):
+        names = ["sourcerer-v1-files~acme~iac", "sourcerer-v1-lines~acme~iac"]
+        plan = plan_orphans(
+            names,
+            ref_commit_tuples=set(),
+            content_commit_tuples=set(),
+            ref_repositories={("acme", "iac")},
+        )
+        assert plan.orphan_index_names == []
+        assert plan.orphan_content == {}
+        assert plan.orphan_marker_commits == {}
+
+    def test_mixed_repository_orphans_only_unreferenced_snapshot_commits(self):
+        names = ["sourcerer-v1-files~acme~mixed", "sourcerer-v1-lines~acme~mixed"]
+        plan = plan_orphans(
+            names,
+            ref_commit_tuples={("acme", "mixed", "kept")},
+            content_commit_tuples={("acme", "mixed", "kept"), ("acme", "mixed", "orphan")},
+            ref_repositories={("acme", "mixed")},
+        )
+        assert plan.orphan_index_names == []
+        assert plan.orphan_content == {("acme", "mixed"): {"orphan"}}
+        assert plan.orphan_marker_commits == {}
+
     def test_no_orphans(self):
         names = ["sourcerer-v1-files~acme~widgets", "sourcerer-v1-lines~acme~widgets"]
         ref_tuples = {("acme", "widgets", "aaa")}

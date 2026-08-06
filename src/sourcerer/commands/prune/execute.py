@@ -10,7 +10,12 @@ from elasticsearch.helpers import bulk
 # App packages
 from ...indices import REFS_INDEX, files_index, lines_index
 from ...planner import OrphanPlan, content_delete_set, plan_orphans
-from ...queries import enumerate_ref_tuples, gather_content_commit_tuples, list_sourcerer_indices
+from ...queries import (
+    enumerate_ref_repositories,
+    enumerate_ref_tuples,
+    gather_content_commit_tuples,
+    list_sourcerer_indices,
+)
 
 
 def execute_deletions(
@@ -71,8 +76,9 @@ def plan_orphans_now(es: Elasticsearch) -> OrphanPlan:
     between classes."""
     index_names = list_sourcerer_indices(es)
     ref_tuples = enumerate_ref_tuples(es)
+    ref_repositories = enumerate_ref_repositories(es)
     content_tuples = gather_content_commit_tuples(es, index_names)
-    return plan_orphans(index_names, ref_tuples, content_tuples)
+    return plan_orphans(index_names, ref_tuples, content_tuples, ref_repositories)
 
 
 def execute_orphan_deletions(es: Elasticsearch, plan: OrphanPlan) -> tuple[int, int, int]:
@@ -111,6 +117,7 @@ def execute_orphan_deletions(es: Elasticsearch, plan: OrphanPlan) -> tuple[int, 
     if plan.orphan_marker_commits:
         should = [
             {"bool": {"filter": [
+                {"term": {"update_mode": "snapshot"}},
                 {"term": {"git.org": org}},
                 {"term": {"git.repo": repo}},
                 {"terms": {"git.commit": sorted(commits)}},

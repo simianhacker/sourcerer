@@ -78,19 +78,48 @@ def list_sourcerer_indices(es: Elasticsearch) -> list[str]:
 
 
 def enumerate_ref_tuples(es: Elasticsearch) -> set[tuple[str, str, str]]:
-    """Every distinct (git.org, git.repo, git.commit) tuple recorded in sourcerer-v1-refs, via
-    a paginated composite aggregation (safe over an unbounded number of distinct tuples).
-    Returns an empty set if the refs index doesn't exist yet."""
-    return _composite_org_repo_commit_tuples(es, REFS_INDEX)
+    """Every snapshot (org, repo, commit) tuple in refs.
+
+    Incremental refs use ref-addressed content and must not participate in commit orphaning.
+    """
+    return _composite_org_repo_commit_tuples(es, REFS_INDEX, update_mode="snapshot")
+
+
+def enumerate_ref_repositories(es: Elasticsearch) -> set[tuple[str, str]]:
+    """Every repository represented by either update mode in the unified refs index."""
+    out: set[tuple[str, str]] = set()
+    after: dict | None = None
+    while True:
+        composite: dict = {
+            "size": _COMPOSITE_PAGE_SIZE,
+            "sources": [
+                {"org": {"terms": {"field": "git.org"}}},
+                {"repo": {"terms": {"field": "git.repo"}}},
+            ],
+        }
+        if after is not None:
+            composite["after"] = after
+        try:
+            resp = es.search(index=REFS_INDEX, size=0, aggs={"repos": {"composite": composite}})
+        except NotFoundError:
+            return out
+        agg = resp["aggregations"]["repos"]
+        for bucket in agg["buckets"]:
+            out.add((bucket["key"]["org"], bucket["key"]["repo"]))
+        after = agg.get("after_key")
+        if not agg["buckets"] or after is None:
+            return out
 
 
 def enumerate_content_commits(es: Elasticsearch, index: str) -> set[tuple[str, str, str]]:
     """Every distinct (git.org, git.repo, git.commit) tuple with at least one doc in `index` (a
     single files or lines physical index). Returns an empty set if `index` doesn't exist."""
-    return _composite_org_repo_commit_tuples(es, index)
+    return _composite_org_repo_commit_tuples(es, index, update_mode="snapshot")
 
 
-def _composite_org_repo_commit_tuples(es: Elasticsearch, index: str) -> set[tuple[str, str, str]]:
+def _composite_org_repo_commit_tuples(
+    es: Elasticsearch, index: str, update_mode: str | None = None,
+) -> set[tuple[str, str, str]]:
     out: set[tuple[str, str, str]] = set()
     after: dict | None = None
     while True:
@@ -105,7 +134,10 @@ def _composite_org_repo_commit_tuples(es: Elasticsearch, index: str) -> set[tupl
         if after is not None:
             composite["after"] = after
         try:
-            resp = es.search(index=index, size=0, aggs={"tuples": {"composite": composite}})
+            kwargs = {"index": index, "size": 0, "aggs": {"tuples": {"composite": composite}}}
+            if update_mode is not None:
+                kwargs["query"] = {"term": {"update_mode": update_mode}}
+            resp = es.search(**kwargs)
         except NotFoundError:
             return out
         agg = resp["aggregations"]["tuples"]

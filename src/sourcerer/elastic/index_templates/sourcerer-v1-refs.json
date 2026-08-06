@@ -1,51 +1,42 @@
 {
   "_meta": {
-    "description": "sourcerer-v1-refs"
+    "description": "Unified Sourcerer v1 ref metadata for snapshot and incremental modes"
   },
   "index_patterns": [
-    "sourcerer-v1-refs*"
+    "sourcerer-v1-refs"
   ],
   "template": {
     "settings": {
       "index": {
-        "codec": "best_compression",
-        "sort": {
-          "field": [
-            "git.org",
-            "git.repo",
-            "git.ref"
-          ],
-          "order": [
-            "asc",
-            "asc",
-            "asc"
-          ]
-        }
+        "mode": "lookup",
+        "number_of_shards": 1,
+        "codec": "best_compression"
       }
     },
     "mappings": {
       "properties": {
         "git": {
           "properties": {
+            "ref_key": {
+              "type": "keyword"
+            },
             "org": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
             },
             "repo": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
             },
             "ref": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
             },
             "ref_type": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
             },
             "commit": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
+            },
+            "target_commit": {
+              "type": "keyword"
             },
             "commit_date": {
               "type": "date"
@@ -53,8 +44,10 @@
           }
         },
         "status": {
-          "type": "keyword",
-          "normalizer": "lowercase"
+          "type": "keyword"
+        },
+        "update_mode": {
+          "type": "keyword"
         },
         "files_count": {
           "type": "long"
@@ -64,6 +57,16 @@
         },
         "indexed_at": {
           "type": "date"
+        },
+        "update_started_at": {
+          "type": "date"
+        },
+        "failed_at": {
+          "type": "date"
+        },
+        "error": {
+          "type": "keyword",
+          "index": false
         }
       }
     }
