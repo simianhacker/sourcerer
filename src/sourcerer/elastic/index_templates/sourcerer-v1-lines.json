@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "description": "sourcerer-v1-lines"
+    "description": "Unified Sourcerer v1 line documents for snapshot and incremental modes"
   },
   "index_patterns": [
-    "sourcerer-v1-lines*"
+    "sourcerer-v1-lines~*"
   ],
   "template": {
     "settings": {
@@ -13,22 +13,6 @@
           "source": {
             "mode": "synthetic"
           }
-        },
-        "sort": {
-          "field": [
-            "git.org",
-            "git.repo",
-            "git.commit",
-            "file.path",
-            "line.number"
-          ],
-          "order": [
-            "asc",
-            "asc",
-            "asc",
-            "asc",
-            "asc"
-          ]
         }
       },
       "analysis": {
@@ -74,19 +58,28 @@
     },
     "mappings": {
       "properties": {
+        "update_mode": {
+          "type": "keyword"
+        },
         "git": {
           "properties": {
             "org": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
             },
             "repo": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
             },
             "commit": {
-              "type": "keyword",
-              "normalizer": "lowercase"
+              "type": "keyword"
+            },
+            "ref_key": {
+              "type": "keyword"
+            },
+            "ref": {
+              "type": "keyword"
+            },
+            "ref_type": {
+              "type": "keyword"
             }
           }
         },

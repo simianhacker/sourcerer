@@ -16,6 +16,7 @@ from elasticsearch import NotFoundError
 from sourcerer.indices import FILES_INDEX_PREFIX, LINES_INDEX_PREFIX, REFS_INDEX
 from sourcerer.queries import (
     enumerate_content_commits,
+    enumerate_ref_repositories,
     enumerate_ref_tuples,
     gather_content_commit_tuples,
     list_sourcerer_indices,
@@ -54,6 +55,31 @@ class TestListSourcererIndices:
 
 
 class TestCompositeTuples:
+    def test_ref_commit_scan_filters_snapshot_mode(self):
+        es = MagicMock()
+        es.search.return_value = _composite_response([], after_key=None)
+        enumerate_ref_tuples(es)
+        assert es.search.call_args.kwargs["query"] == {"term": {"update_mode": "snapshot"}}
+
+    def test_content_commit_scan_filters_snapshot_mode(self):
+        es = MagicMock()
+        es.search.return_value = _composite_response([], after_key=None)
+        enumerate_content_commits(es, "sourcerer-v1-files~acme~widgets")
+        assert es.search.call_args.kwargs["query"] == {"term": {"update_mode": "snapshot"}}
+
+    def test_ref_repositories_include_all_modes(self):
+        es = MagicMock()
+        es.search.return_value = {
+            "aggregations": {"repos": {"buckets": [
+                {"key": {"org": "acme", "repo": "snapshot"}},
+                {"key": {"org": "acme", "repo": "incremental"}},
+            ]}}
+        }
+        assert enumerate_ref_repositories(es) == {
+            ("acme", "snapshot"), ("acme", "incremental")
+        }
+        assert "query" not in es.search.call_args.kwargs
+
     def test_paginates_until_no_after_key(self):
         es = MagicMock()
         es.search.side_effect = [

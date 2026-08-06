@@ -6,7 +6,7 @@
 # Standard packages
 import pathlib
 import signal
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 
 # Third-party packages
@@ -15,7 +15,7 @@ from elasticsearch.helpers import parallel_bulk as es_parallel_bulk
 
 # App packages
 from ...indices import files_index, lines_index
-from ...utils import make_doc_id
+from ...utils import build_ref_key, make_doc_id
 from .git import iter_tracked_files
 from .runtime import _aborted, _tuning
 
@@ -48,10 +48,11 @@ def build_file_doc(
     except OSError:
         size = abs_path.lstat().st_size
     doc = {
+        "update_mode": "snapshot",
         "git": {
-            "org": org,
-            "repo": repo,
-            "commit": commit_sha,
+            "org": org.lower(),
+            "repo": repo.lower(),
+            "commit": commit_sha.lower(),
         },
         "file": {
             "path": rel_path,
@@ -65,8 +66,85 @@ def build_file_doc(
     # Content identity is (org, repo, commit, path): the same blob reached via any ref
     # (branch/tag/commit) collapses to one doc. Branch is intentionally absent -- it lives
     # only in the refs index (see markers.write_ref_marker) since a branch moves.
-    _id = make_doc_id(org, repo, commit_sha, rel_path)
+    _id = make_doc_id(org.lower(), repo.lower(), commit_sha.lower(), rel_path)
     return _id, doc
+
+
+def build_incremental_file_doc(
+    org: str,
+    repo: str,
+    ref: str,
+    rel_path: str,
+    abs_path: pathlib.Path,
+) -> tuple[str, dict]:
+    """incremental file doc: ref-addressed, NOT commit-addressed. Identity is
+    (org, repo, "branch", ref, path) so the same branch/path is one stable doc across commits
+    (INV-003); the completed commit lives only in the incremental refs lookup document. org/repo are
+    normalized to lowercase for both the stored fields and the id, since the incremental mappings carry
+    no normalizer, while ref stays case-sensitive."""
+    org_l, repo_l = org.lower(), repo.lower()
+    p = pathlib.PurePosixPath(rel_path)
+    directory = "" if str(p.parent) == "." else str(p.parent)
+    extension = p.suffix.lstrip(".") or None
+    try:
+        size = abs_path.stat().st_size
+    except OSError:
+        size = abs_path.lstat().st_size
+    doc = {
+        "update_mode": "incremental",
+        "git": {
+            "org": org_l,
+            "repo": repo_l,
+            "ref_key": build_ref_key(org, repo, ref),
+            "ref": ref,
+            "ref_type": "branch",
+        },
+        "file": {
+            "path": rel_path,
+            "directory": directory,
+            "name": p.name,
+            "extension": extension,
+            "size": size,
+            "attributes": file_attributes(abs_path) or None,
+        },
+    }
+    _id = make_doc_id(org_l, repo_l, "branch", ref, rel_path)
+    return _id, doc
+
+
+def iter_incremental_line_docs(
+    org: str,
+    repo: str,
+    ref: str,
+    rel_path: str,
+    content: str,
+) -> Iterator[tuple[str, dict]]:
+    """incremental per-line docs: ref-addressed line identity
+    (org, repo, "branch", ref, path, line_number), with no commit in the id or source."""
+    org_l, repo_l = org.lower(), repo.lower()
+    ref_key = build_ref_key(org, repo, ref)
+    p = pathlib.PurePosixPath(rel_path)
+    directory = "" if str(p.parent) == "." else str(p.parent)
+    extension = p.suffix.lstrip(".") or None
+    base = {
+        "update_mode": "incremental",
+        "git": {
+            "org": org_l,
+            "repo": repo_l,
+            "ref_key": ref_key,
+            "ref": ref,
+            "ref_type": "branch",
+        },
+        "file": {
+            "path": rel_path,
+            "directory": directory,
+            "name": p.name,
+            "extension": extension,
+        },
+    }
+    for line_num, line_content in enumerate(content.splitlines(), start=1):
+        _id = make_doc_id(org_l, repo_l, "branch", ref, rel_path, str(line_num))
+        yield _id, {**base, "line": {"number": line_num, "content": line_content}}
 
 
 def iter_line_docs(
@@ -80,10 +158,11 @@ def iter_line_docs(
     directory = "" if str(p.parent) == "." else str(p.parent)
     extension = p.suffix.lstrip(".") or None
     base = {
+        "update_mode": "snapshot",
         "git": {
-            "org": org,
-            "repo": repo,
-            "commit": commit_sha,
+            "org": org.lower(),
+            "repo": repo.lower(),
+            "commit": commit_sha.lower(),
         },
         "file": {
             "path": rel_path,
@@ -93,7 +172,7 @@ def iter_line_docs(
         }
     }
     for line_num, line_content in enumerate(content.splitlines(), start=1):
-        _id = make_doc_id(org, repo, commit_sha, rel_path, str(line_num))
+        _id = make_doc_id(org.lower(), repo.lower(), commit_sha.lower(), rel_path, str(line_num))
         yield _id, {**base, "line": {"number": line_num, "content": line_content}}
 
 
@@ -203,6 +282,85 @@ def index_repo(
             # before quitting -- the lag that made Ctrl-C take minutes to take hold.
             executor.shutdown(wait=False, cancel_futures=True)
             raise
+    if on_progress is not None:
+        on_progress(files_count, lines_count)
+    return files_count, lines_count
+
+
+def build_incremental_file_actions(
+    org: str, repo: str, ref: str, repo_dir: pathlib.Path, rel_path: str,
+) -> list[dict]:
+    """Bulk actions for one incremental path: its ref-addressed file doc plus a line doc
+    per line of text. Paths absent from the checked-out tree are rejected -- they yield no
+    actions -- so a stale diff entry can never create a phantom document (INV/Task 3). Binary
+    files (NUL in the first 8 KB) or unreadable files get only their file doc, mirroring v1."""
+    abs_path = repo_dir / rel_path
+    # A tracked file may be a regular file or a symlink; a broken symlink still exists as a
+    # tracked entry, so is_symlink() must be checked before exists() (which follows the link).
+    if not (abs_path.is_symlink() or abs_path.exists()):
+        return []
+    f_index = files_index(org, repo)
+    l_index = lines_index(org, repo)
+    file_id, file_doc = build_incremental_file_doc(org, repo, ref, rel_path, abs_path)
+    actions = [{"_index": f_index, "_id": file_id, "_source": file_doc}]
+    try:
+        raw = abs_path.read_bytes()
+    except OSError:
+        return actions
+    if b"\x00" in raw[:8192]:
+        return actions  # binary: file metadata only, no line docs
+    content = raw.decode("utf-8", errors="surrogateescape")
+    for line_id, line_doc in iter_incremental_line_docs(org, repo, ref, rel_path, content):
+        actions.append({"_index": l_index, "_id": line_id, "_source": line_doc})
+    return actions
+
+
+def index_incremental_paths(
+    es: Elasticsearch,
+    org: str,
+    repo: str,
+    repo_dir: pathlib.Path,
+    ref: str,
+    paths: Iterable[str],
+    on_progress: Callable[[int, int], None] | None = None,
+) -> tuple[int, int]:
+    """Index a supplied iterable of tracked paths into the incremental content indices for `ref`, rather
+    than walking the whole repository. Used for both the changed-path update (10-20 files) and
+    full branch reconciliation (all tracked files); the caller decides which paths to pass.
+    Returns (files_count, lines_count) of the docs written.
+
+    Doc generation is inline (not farmed to a process pool like v1's index_repo): the typical
+    incremental batch is tiny, and a full rebuild still streams lazily into parallel_bulk, whose
+    worker threads overlap the network round-trips. Deterministic ref-addressed ids mean a
+    re-index overwrites in place, so this is safe to retry."""
+    files_count = 0
+    lines_count = 0
+    f_index = files_index(org, repo)
+    t = _tuning()
+
+    def generate_actions() -> Iterator[dict]:
+        for rel_path in paths:
+            yield from build_incremental_file_actions(org, repo, ref, repo_dir, rel_path)
+
+    processed = 0
+    for _ok, info in es_parallel_bulk(
+        es,
+        generate_actions(),
+        thread_count=t.bulk_threads,
+        chunk_size=t.bulk_chunk_size,
+        max_chunk_bytes=t.bulk_max_bytes,
+        queue_size=t.bulk_queue_size,
+    ):
+        if _aborted.is_set():
+            raise KeyboardInterrupt
+        meta = next(iter(info.values())) if info else {}
+        if meta.get("_index") == f_index:
+            files_count += 1
+        else:
+            lines_count += 1
+        processed += 1
+        if on_progress is not None and processed % 1000 == 0:
+            on_progress(files_count, lines_count)
     if on_progress is not None:
         on_progress(files_count, lines_count)
     return files_count, lines_count

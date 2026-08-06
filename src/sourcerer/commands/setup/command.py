@@ -10,9 +10,11 @@ import requests
 import yaml
 
 # App packages
-from ...utils import make_client
+from ...indices import REFS_INDEX
+from ...utils import ES_ERRORS, make_client
 
 _ELASTIC = resources.files("sourcerer") / "elastic"
+
 ELASTICSEARCH_INDEX_TEMPLATES_DIR = _ELASTIC / "index_templates"
 AGENT_BUILDER_TOOLS_DIR = _ELASTIC / "agent_builder_tools"
 AGENT_BUILDER_AGENTS_DIR = _ELASTIC / "agent_builder_agents"
@@ -70,6 +72,19 @@ def load_index_templates(es, templates_dir: pathlib.Path = ELASTICSEARCH_INDEX_T
         )
         loaded.append(name)
     return loaded
+
+
+def ensure_refs_index(es) -> bool:
+    """Create the unified refs index or reject an existing non-lookup index."""
+    if es.indices.exists(index=REFS_INDEX):
+        settings = es.indices.get_settings(index=REFS_INDEX)[REFS_INDEX]["settings"]["index"]
+        if settings.get("mode") != "lookup":
+            raise ValueError(
+                f"{REFS_INDEX} exists without index.mode=lookup; rebuild Sourcerer indices"
+            )
+        return False
+    es.indices.create(index=REFS_INDEX)
+    return True
 
 
 def load_agent_builder_tools(
@@ -144,6 +159,13 @@ def run(url: str, api_key: str | None, username: str | None, password: str | Non
         sys.exit(1)
     for name in loaded:
         click.echo(f"Loaded index template: {name}")
+
+    try:
+        if ensure_refs_index(es):
+            click.echo(f"Created refs lookup index: {REFS_INDEX}")
+    except (*ES_ERRORS, ValueError) as e:
+        click.echo(f"Error: could not ensure refs lookup index: {e}", err=True)
+        sys.exit(1)
 
     if not kb_url:
         click.echo("Skipping agent builder setup (KIBANA_URL not set).")
